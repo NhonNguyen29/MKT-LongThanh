@@ -1,6 +1,7 @@
 import type { State, Task, User } from "./types";
 import { hashPassword, randomToken } from "./security";
 import { vietnamDate, weekStart, weeklyRotation } from "./calendar";
+import { rollOverdueDeadlines } from "./article-plan";
 const stamp = "2026-11-25T03:00:00.000Z";
 function task(
   id: string,
@@ -210,6 +211,7 @@ export function seedTasks(): Task[] {
   ];
 }
 export function ensureRecurring(state: State, now = new Date()) {
+  rollOverdueDeadlines(state, now);
   const today = vietnamDate(now),
     week = weekStart(today);
   const dailyId = "DK01-" + today;

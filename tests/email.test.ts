@@ -169,3 +169,14 @@ test("cron fails closed if the secret is missing or invalid", async () => {
     else process.env.CRON_SECRET = previous;
   }
 });
+
+test("trashed tasks are excluded from immediate and daily Gmail delivery", () => {
+  const s = state(),
+    t = s.tasks[0];
+  const ids = queueTaskEmails(s, owner, undefined, t);
+  t.deletedAt = new Date().toISOString();
+  assert.deepEqual(queueTaskEmails(s, owner, undefined, t), []);
+  assert.equal(queueReminders(s, "daily").length, 0);
+  assert.equal(claimEmail(s, ids[0]), null);
+  assert.equal(s.emailLog![0].status, "skipped");
+});

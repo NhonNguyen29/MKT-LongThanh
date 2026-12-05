@@ -11,6 +11,7 @@ import {
 } from "./permissions";
 import { platforms, vietnamDate, weekStart, weeklyRotation } from "./calendar";
 import { ensureRecurring } from "./seed";
+import { canAutoApprove } from "./article-plan";
 import { hashPassword, tokenHash, verifyPassword } from "./security";
 import { gmailSenderEmail, isGmailConfigured } from "./mailer";
 import build from "@/data/build-progress.json";
@@ -61,6 +62,104 @@ export function mutate(state: State, user: User, input: unknown) {
   const envelope = z
     .object({ action: z.string(), payload: z.unknown() })
     .parse(input);
+  if (envelope.action === "trashTask" || envelope.action === "restoreTask") {
+    requireManage(user);
+    const p = z
+      .object({ id: z.string(), version: z.number().int() })
+      .strict()
+      .parse(envelope.payload);
+    const task = state.tasks.find((t) => t.id === p.id);
+    if (!task) throw new AppError("Không tìm thấy công việc.", 404);
+    if (task.version !== p.version)
+      throw new AppError(
+        "Công việc vừa thay đổi. Tải lại dữ liệu trước khi tiếp tục.",
+        409,
+      );
+    if (envelope.action === "trashTask") {
+      if (task.week)
+        throw new AppError(
+          "Ba vị trí social hằng tuần được giữ lại. Chọn Tạm dừng nếu chưa triển khai.",
+        );
+      if (task.deletedAt) return;
+      task.deletedAt = new Date().toISOString();
+      task.deletedBy = user.id;
+    } else {
+      if (!task.deletedAt) return;
+      task.deletedAt = null;
+      task.deletedBy = null;
+    }
+    task.updatedAt = new Date().toISOString();
+    task.version++;
+    audit(
+      state,
+      user,
+      (task.deletedAt ? "Chuyển vào Thùng rác " : "Khôi phục công việc ") +
+        task.id +
+        ": " +
+        task.title,
+      task.id,
+    );
+    return;
+  }
+  if (envelope.action === "bulkAssign") {
+    requireManage(user);
+    const p = z
+      .object({
+        tasks: z
+          .array(
+            z.object({ id: z.string(), version: z.number().int() }).strict(),
+          )
+          .min(1)
+          .max(25),
+        assignee: z.string().min(1),
+        dueDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional(),
+      })
+      .strict()
+      .parse(envelope.payload);
+    if (new Set(p.tasks.map((t) => t.id)).size !== p.tasks.length)
+      throw new AppError("Danh sách có công việc bị chọn trùng.");
+    if (!state.users.some((u) => u.id === p.assignee && u.active))
+      throw new AppError("Người phụ trách không hợp lệ hoặc đã khóa.");
+    // Validate on a copy first: one stale or closed item cancels the entire batch.
+    const staged = structuredClone(state);
+    for (const item of p.tasks) {
+      const t = staged.tasks.find((t) => t.id === item.id);
+      if (!t || !canSee(user, t))
+        throw new AppError(
+          "Có công việc đã bị xóa hoặc không còn được phép truy cập.",
+          404,
+        );
+      if (
+        t.archived ||
+        ["done", "paused"].includes(t.status) ||
+        t.publication === "published"
+      )
+        throw new AppError(
+          "Chỉ giao hàng loạt những việc đang mở, chưa xuất bản và chưa lưu trữ.",
+        );
+      mutate(staged, user, {
+        action: "updateTask",
+        payload: {
+          ...item,
+          patch: {
+            assignee: p.assignee,
+            ...(p.dueDate ? { dueDate: p.dueDate } : {}),
+          },
+        },
+      });
+    }
+    state.tasks = staged.tasks;
+    state.audit = staged.audit;
+    audit(
+      state,
+      user,
+      `Giao ${p.tasks.length} công việc cho ${state.users.find((u) => u.id === p.assignee)!.name}`,
+    );
+    return;
+  }
   if (envelope.action === "acknowledgeTask") {
     const p = z
       .object({ id: z.string(), version: z.number() })
@@ -162,6 +261,11 @@ export function mutate(state: State, user: User, input: unknown) {
     if (!canManage(user) && (enteringReview || enteringDone)) {
       validateCompletionProof(next, state);
     }
+    // Website article plan: screenshot + link on trungtamtinhoc.com => approved
+    // and published automatically, without waiting for a manager.
+    const autoApprove =
+      !canManage(user) && enteringReview && canAutoApprove(next);
+    if (autoApprove) next.status = "done";
     if (next.status === "done") next.progress = 100;
     if (
       next.week &&
@@ -188,6 +292,7 @@ export function mutate(state: State, user: User, input: unknown) {
       throw new AppError(
         "Cần duyệt hoặc bàn giao nội dung trước khi ghi nhận xuất bản.",
       );
+    if (autoApprove) next.publication = "published";
     validatePublication(next, state);
     next.publishedAt =
       next.publication === "published"
@@ -196,7 +301,15 @@ export function mutate(state: State, user: User, input: unknown) {
     next.updatedAt = new Date().toISOString();
     next.version++;
     Object.assign(task, next);
-    audit(state, user, "Cập nhật " + task.id + ": " + task.title, task.id);
+    audit(
+      state,
+      user,
+      (autoApprove ? "Tự động duyệt & ghi nhận xuất bản " : "Cập nhật ") +
+        task.id +
+        ": " +
+        task.title,
+      task.id,
+    );
     return;
   }
   if (envelope.action === "createTask") {
@@ -451,13 +564,34 @@ export function snapshot(
           m.uploadedById === user.id ||
           allowedFolders.has(`${m.year}-${m.month}`),
       );
+  const allSeoPosts = state.seoPosts || [];
+  const visibleTaskIds = new Set(tasks.map((t) => t.id));
+  const seoPosts = canManage(user)
+    ? allSeoPosts
+    : allSeoPosts.filter(
+        (p) =>
+          p.authorId === user.id || (p.taskId && visibleTaskIds.has(p.taskId)),
+      );
+  const wpSites = canManage(user)
+    ? (state.wpSites || []).map(({ encryptedAppPassword, ...rest }) => ({
+        ...rest,
+        hasPassword: Boolean(encryptedAppPassword),
+      }))
+    : [];
   return {
     user: (({ passwordHash, ...u }) => u)(user),
     users: state.users
       .map(({ passwordHash, ...u }) => u)
       .filter((u) => canManage(user) || u.id === user.id),
     tasks,
+    trashTasks: canManage(user)
+      ? state.tasks
+          .filter((t) => t.deletedAt)
+          .sort((a, b) => b.deletedAt!.localeCompare(a.deletedAt!))
+      : [],
     mediaItems,
+    seoPosts,
+    wpSites,
     audit: state.audit
       .filter((a) => canManage(user) || tasks.some((t) => t.id === a.taskId))
       .slice(0, 100),

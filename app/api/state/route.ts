@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { transact, storageMode } from "@/lib/store";
 import { currentUser, mutate, snapshot } from "@/lib/service";
-import { AppError } from "@/lib/permissions";
+import { AppError, assertSameOrigin } from "@/lib/permissions";
 import { ensureRecurring } from "@/lib/seed";
 import { queueTaskEmails } from "@/lib/email-events";
 import { deliverEmails } from "@/lib/email-delivery";
@@ -46,8 +46,7 @@ export async function GET(req: NextRequest) {
 }
 export async function POST(req: NextRequest) {
   try {
-    if (req.headers.get("origin") !== req.nextUrl.origin)
-      throw new AppError("Nguồn yêu cầu không hợp lệ.", 403);
+    assertSameOrigin(req);
     const input = await req.json();
     let emailIds: string[] = [];
     const result = await transact((s) => {
@@ -57,6 +56,10 @@ export async function POST(req: NextRequest) {
         input?.action === "updateTask" && input?.payload?.id
           ? structuredClone(s.tasks.find((t) => t.id === input.payload.id))
           : undefined;
+      const beforeBulk =
+        input?.action === "bulkAssign"
+          ? new Map(s.tasks.map((t) => [t.id, structuredClone(t)]))
+          : undefined;
       mutate(s, user, input);
       if (input?.action === "createTask") {
         const created = s.tasks[0];
@@ -64,6 +67,13 @@ export async function POST(req: NextRequest) {
       } else if (input?.action === "updateTask" && input?.payload?.id) {
         const updated = s.tasks.find((t) => t.id === input.payload.id);
         if (updated) emailIds = queueTaskEmails(s, user, prevTask, updated);
+      } else if (input?.action === "bulkAssign" && beforeBulk) {
+        for (const item of input.payload.tasks) {
+          const updated = s.tasks.find((t) => t.id === item.id)!;
+          emailIds.push(
+            ...queueTaskEmails(s, user, beforeBulk.get(updated.id), updated),
+          );
+        }
       }
       return { ok: true };
     });

@@ -464,3 +464,178 @@ test("media folder upload task can be assigned with deadline and requires upload
   update(s, manager, mediaTask.id, { status: "done" });
   assert.equal(s.tasks[0].status, "done");
 });
+
+test("trash preserves work and proof, hides it from employees and restores exact assignment", () => {
+  const s = state();
+  update(s, owner, "VD01", {
+    assignee: employee.id,
+    dueDate: vietnamDate(),
+    status: "doing",
+    progress: 35,
+  });
+  const t = s.tasks.find((t) => t.id === "VD01")!;
+  t.proofImage = {
+    name: "test.png",
+    url: "/api/assets/test.png",
+    uploadedAt: new Date().toISOString(),
+  };
+  acknowledge(s, employee);
+  const original = structuredClone(t);
+  mutate(s, manager, {
+    action: "trashTask",
+    payload: { id: t.id, version: t.version },
+  });
+  assert.ok(t.deletedAt);
+  assert.equal(t.deletedBy, manager.id);
+  assert.equal(
+    snapshot(s, employee, "local", true).tasks.some((x) => x.id === t.id),
+    false,
+  );
+  assert.equal(snapshot(s, employee, "local", true).trashTasks.length, 0);
+  assert.ok(
+    snapshot(s, owner, "local", true).trashTasks.some((x) => x.id === t.id),
+  );
+  assert.throws(() => update(s, owner, t.id, { title: "Overwrite deleted" }), {
+    status: 404,
+  });
+  assert.throws(() => acknowledge(s, employee), { status: 404 });
+  assert.throws(
+    () =>
+      mutate(s, employee, {
+        action: "comment",
+        payload: { id: t.id, body: "Not allowed" },
+      }),
+    { status: 404 },
+  );
+  mutate(s, manager, {
+    action: "restoreTask",
+    payload: { id: t.id, version: t.version },
+  });
+  assert.equal(t.deletedAt, null);
+  assert.deepEqual(t.proofImage, original.proofImage);
+  assert.equal(t.assignee, original.assignee);
+  assert.equal(t.progress, original.progress);
+  assert.equal(t.acknowledgedAt, original.acknowledgedAt);
+  assert.ok(
+    snapshot(s, employee, "local", true).tasks.some((x) => x.id === t.id),
+  );
+});
+
+test("trash and restore enforce manager permission, version and weekly-slot protection", () => {
+  const s = state();
+  ensureRecurring(s);
+  const t = s.tasks.find((t) => t.id === "VD01")!;
+  for (const action of ["trashTask", "restoreTask"])
+    assert.throws(
+      () =>
+        mutate(s, employee, {
+          action,
+          payload: { id: t.id, version: t.version },
+        }),
+      { status: 403 },
+    );
+  assert.throws(
+    () =>
+      mutate(s, owner, {
+        action: "trashTask",
+        payload: { id: t.id, version: 0 },
+      }),
+    { status: 409 },
+  );
+  const weekly = s.tasks.find((t) => t.week)!;
+  assert.throws(() =>
+    mutate(s, owner, {
+      action: "trashTask",
+      payload: { id: weekly.id, version: weekly.version },
+    }),
+  );
+  const archived = s.tasks.find((t) => t.archived && !t.week)!;
+  mutate(s, owner, {
+    action: "trashTask",
+    payload: { id: archived.id, version: archived.version },
+  });
+  mutate(s, owner, {
+    action: "restoreTask",
+    payload: { id: archived.id, version: archived.version },
+  });
+  assert.equal(archived.archived, true);
+});
+
+function batch(
+  s: State,
+  u: User,
+  tasks: { id: string; version: number }[],
+  assignee = employee.id,
+  dueDate?: string,
+) {
+  mutate(s, u, {
+    action: "bulkAssign",
+    payload: { tasks, assignee, ...(dueDate ? { dueDate } : {}) },
+  });
+}
+
+test("bulk assignment atomically updates dates and resets only reassigned receipts", () => {
+  const s = state();
+  for (const id of ["VD01", "VD02"])
+    update(s, owner, id, {
+      assignee: employee.id,
+      status: "todo",
+      dueDate: vietnamDate(),
+    });
+  acknowledge(s, employee, "VD01");
+  const original = s.tasks.find((t) => t.id === "VD01")!.acknowledgedAt;
+  const items = s.tasks
+    .filter((t) => ["VD01", "VD02"].includes(t.id))
+    .map(({ id, version }) => ({ id, version }));
+  batch(s, manager, items, employee.id, vietnamDate());
+  assert.equal(s.tasks.find((t) => t.id === "VD01")!.acknowledgedAt, original);
+  const updated = s.tasks.filter((t) => ["VD01", "VD02"].includes(t.id));
+  batch(
+    s,
+    owner,
+    updated.map(({ id, version }) => ({ id, version })),
+    manager.id,
+  );
+  for (const t of s.tasks.filter((t) => ["VD01", "VD02"].includes(t.id))) {
+    assert.equal(t.assignee, manager.id);
+    assert.equal(t.acknowledgedAt, null);
+    assert.equal(t.dueDate, vietnamDate());
+  }
+});
+
+test("bulk assignment rejects stale, deleted, closed and duplicate targets without partial changes", () => {
+  for (const scenario of [
+    "stale",
+    "trash",
+    "closed",
+    "duplicate",
+    "invalidDate",
+    "locked",
+    "employee",
+    "limit",
+  ]) {
+    const s = state();
+    for (const id of ["VD01", "VD02"]) update(s, owner, id, { status: "todo" });
+    const tasks = s.tasks.filter((t) => ["VD01", "VD02"].includes(t.id));
+    let items = tasks.map(({ id, version }) => ({ id, version }));
+    if (scenario === "stale") items[1].version = 0;
+    if (scenario === "trash") tasks[1].deletedAt = new Date().toISOString();
+    if (scenario === "closed") tasks[1].status = "done";
+    if (scenario === "duplicate") items = [items[0], items[0]];
+    if (scenario === "limit")
+      items = Array.from({ length: 26 }, () => items[0]);
+    if (scenario === "locked")
+      s.users.find((u) => u.id === employee.id)!.active = false;
+    const before = structuredClone(s);
+    assert.throws(() =>
+      batch(
+        s,
+        scenario === "employee" ? employee : owner,
+        items,
+        employee.id,
+        scenario === "invalidDate" ? "2026-02-31" : undefined,
+      ),
+    );
+    assert.deepEqual(s, before, scenario);
+  }
+});

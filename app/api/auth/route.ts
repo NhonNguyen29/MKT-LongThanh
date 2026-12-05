@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { transact } from "@/lib/store";
-import { AppError } from "@/lib/permissions";
+import { AppError, isSameOrigin } from "@/lib/permissions";
 import { randomToken, tokenHash, verifyPassword } from "@/lib/security";
 export const runtime = "nodejs";
 function localAllowed(req: NextRequest) {
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
 }
 export async function POST(req: NextRequest) {
   try {
-    if (req.headers.get("origin") !== req.nextUrl.origin)
+    if (!isSameOrigin(req))
       return NextResponse.json(
         { error: "Nguồn yêu cầu không hợp lệ." },
         { status: 403 },
@@ -105,7 +105,7 @@ export async function POST(req: NextRequest) {
   }
 }
 export async function DELETE(req: NextRequest) {
-  if (req.headers.get("origin") !== req.nextUrl.origin)
+  if (!isSameOrigin(req))
     return NextResponse.json(
       { error: "Nguồn yêu cầu không hợp lệ." },
       { status: 403 },

@@ -42,7 +42,7 @@ export function queueTaskEmails(
         taskId: task.id,
       }),
     );
-  if (task.archived) return ids;
+  if (task.archived || task.deletedAt) return ids;
   const assignee = state.users.find((u) => u.active && u.id === task.assignee);
   if (assignee && task.assignee !== before?.assignee) add("assigned", assignee);
   if (task.status !== before?.status) {

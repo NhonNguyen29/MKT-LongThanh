@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { transact } from "@/lib/store";
 import { currentUser } from "@/lib/service";
-import { AppError, requireManage } from "@/lib/permissions";
+import { AppError, assertSameOrigin, requireManage } from "@/lib/permissions";
 import { enqueueEmail, queueReminders } from "@/lib/email-events";
 import { deliverEmails } from "@/lib/email-delivery";
 import { isGmailConfigured } from "@/lib/mailer";
@@ -10,8 +10,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 export async function POST(req: NextRequest) {
   try {
-    if (req.headers.get("origin") !== req.nextUrl.origin)
-      throw new AppError("Nguồn yêu cầu không hợp lệ.", 403);
+    assertSameOrigin(req);
     const body = await req.json().catch(() => ({ mode: "manual" }));
     const ids = await transact((s) => {
       const user = currentUser(s, req.cookies.get("mkt_session")?.value);

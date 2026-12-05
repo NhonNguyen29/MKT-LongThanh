@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { transact } from "@/lib/store";
 import { currentUser } from "@/lib/service";
-import { AppError, canManage, canSee } from "@/lib/permissions";
+import { AppError, assertSameOrigin, canManage, canSee } from "@/lib/permissions";
 import { database, databaseUrl } from "@/lib/database";
 
 export const runtime = "nodejs";
@@ -33,8 +33,7 @@ function detectImage(buf: Buffer): { ext: string; mime: string } | null {
 
 export async function POST(req: NextRequest) {
   try {
-    if (req.headers.get("origin") !== req.nextUrl.origin)
-      throw new AppError("Nguồn yêu cầu không hợp lệ.", 403);
+    assertSameOrigin(req);
     const form = await req.formData();
     const taskId = String(form.get("taskId") || "").trim();
     const file = form.get("file");

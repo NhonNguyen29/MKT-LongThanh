@@ -37,8 +37,12 @@ import {
   Filter,
   Download,
   Image as ImageIcon,
+  Trash2,
+  RotateCcw,
 } from "lucide-react";
 import { MediaVault } from "@/components/media-vault";
+import { SeoStudio } from "@/components/seo-studio";
+import { WpSettingsPanel } from "@/components/wp-settings-panel";
 import { TaskReceipt } from "@/components/task-receipt";
 import {
   hasAcknowledged,
@@ -58,9 +62,11 @@ type View =
   | "tasks"
   | "calendar"
   | "social"
+  | "seo"
   | "media"
   | "team"
   | "library"
+  | "trash"
   | "build"
   | "settings";
 const labels: Record<Status, string> = {
@@ -87,9 +93,11 @@ const nav = [
   { id: "tasks", title: "Công việc", icon: ListTodo },
   { id: "calendar", title: "Lịch công việc", icon: CalendarDays },
   { id: "social", title: "Social hằng tuần", icon: Globe },
+  { id: "seo", title: "Bài viết SEO", icon: FileText },
   { id: "media", title: "Kho Ảnh & Video", icon: ImageIcon },
   { id: "team", title: "Nhân sự & phân quyền", icon: Users },
   { id: "library", title: "Thư viện nội dung", icon: FolderOpen },
+  { id: "trash", title: "Thùng rác", icon: Trash2 },
   { id: "build", title: "Tiến trình xây dựng", icon: Activity },
   { id: "settings", title: "Cài đặt & nhắc nhở", icon: Settings },
 ] as const;
@@ -339,6 +347,8 @@ export default function Dashboard() {
     [selected, setSelected] = useState<string | null>(null),
     [create, setCreate] = useState(false),
     [newUser, setNewUser] = useState(false),
+    [chosenIds, setChosenIds] = useState<string[]>([]),
+    [batchTasks, setBatchTasks] = useState<Task[] | null>(null),
     [toast, setToast] = useState(""),
     [notice, setNotice] = useState(false),
     [mobile, setMobile] = useState(false),
@@ -478,6 +488,14 @@ export default function Dashboard() {
         .includes(query.toLowerCase()),
   );
   const current = data.tasks.find((t) => t.id === selected);
+  const canBatch = (t: Task) =>
+    !t.deletedAt &&
+    !t.archived &&
+    !["done", "paused"].includes(t.status) &&
+    t.publication !== "published";
+  const chosenTasks = data.tasks.filter(
+    (t) => chosenIds.includes(t.id) && canBatch(t),
+  );
   const weekTasks = data.tasks.filter((t) => t.week === data.week);
   const stageDone = data.build.filter((s) => s.status === "done").length;
   const navigate = (v: View) => {
@@ -488,6 +506,7 @@ export default function Dashboard() {
     setWorkFilter("all");
     setAssigneeFilter("all");
     setQuery("");
+    setChosenIds([]);
   };
   const workFilters: { id: WorkFilter; title: string; hint: string }[] = [
     { id: "all", title: "Tất cả", hint: "Việc chưa lưu trữ" },
@@ -523,6 +542,28 @@ export default function Dashboard() {
               <tr key={t.id} onClick={() => setSelected(t.id)}>
                 <td>
                   <div className="task-title">
+                    {manage && view === "tasks" && (
+                      <input
+                        className="task-select"
+                        type="checkbox"
+                        aria-label={"Chọn " + t.title}
+                        checked={chosenTasks.some((c) => c.id === t.id)}
+                        disabled={
+                          !canBatch(t) ||
+                          busy ||
+                          (!chosenIds.includes(t.id) &&
+                            chosenTasks.length >= 25)
+                        }
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          setChosenIds((ids) =>
+                            e.target.checked
+                              ? [...ids, t.id]
+                              : ids.filter((id) => id !== t.id),
+                          )
+                        }
+                      />
+                    )}
                     <span
                       className={
                         "task-symbol " + (t.status === "done" ? "finished" : "")
@@ -619,7 +660,7 @@ export default function Dashboard() {
         <div className="nav-label">KHÔNG GIAN LÀM VIỆC</div>
         <nav>
           {nav
-            .filter((n) => manage || !["team", "build"].includes(n.id))
+            .filter((n) => manage || !["team", "build", "trash"].includes(n.id))
             .map((n) => (
               <button
                 key={n.id}
@@ -629,6 +670,17 @@ export default function Dashboard() {
                 <n.icon size={19} />
                 <span>{n.title}</span>
                 {n.id === "tasks" && <b>{unfinished.length}</b>}
+                {n.id === "seo" &&
+                  (data.seoPosts || []).filter((p) => p.status === "review")
+                    .length > 0 && (
+                    <b>
+                      {
+                        (data.seoPosts || []).filter(
+                          (p) => p.status === "review",
+                        ).length
+                      }
+                    </b>
+                  )}
                 {n.id === "build" && data.localTest && (
                   <i className="nav-new">TEST</i>
                 )}
@@ -756,6 +808,8 @@ export default function Dashboard() {
                   ? "Nắm tiến độ, kết nối đội ngũ và giữ mọi công việc đúng nhịp."
                   : view === "social"
                     ? "3 bài mỗi tuần · 3 nền tảng khác nhau · luân phiên 11 nền tảng."
+                    : view === "seo"
+                      ? "Nhân viên soạn & nộp bài kèm ảnh · Admin duyệt, nhập thư mục HTML và xuất bản thẳng lên WordPress (Yoast SEO)."
                     : view === "team"
                       ? "Giao đúng người. Quyền hạn rõ ràng cho từng thành viên."
                       : view === "build"
@@ -978,6 +1032,51 @@ export default function Dashboard() {
           )}
           {["tasks", "library"].includes(view) && (
             <section className="panel">
+              {view === "tasks" && manage && (
+                <div className="batch-toolbar">
+                  <div>
+                    <strong>
+                      {chosenTasks.length
+                        ? `Đã chọn ${chosenTasks.length} công việc`
+                        : "Giao nhiều việc cùng lúc"}
+                    </strong>
+                    <small>
+                      Chọn tối đa 25 việc đang mở. Bước tiếp theo sẽ hiển thị
+                      danh sách để bạn kiểm tra.
+                    </small>
+                  </div>
+                  <button
+                    className="secondary"
+                    disabled={busy || !filtered.some(canBatch)}
+                    onClick={() =>
+                      setChosenIds(
+                        filtered
+                          .filter(canBatch)
+                          .slice(0, 25)
+                          .map((t) => t.id),
+                      )
+                    }
+                  >
+                    Chọn trong bộ lọc (tối đa 25)
+                  </button>
+                  {chosenTasks.length > 0 && (
+                    <button
+                      className="text-btn"
+                      onClick={() => setChosenIds([])}
+                    >
+                      Bỏ chọn
+                    </button>
+                  )}
+                  <button
+                    className="primary"
+                    disabled={busy || chosenTasks.length === 0}
+                    onClick={() => setBatchTasks(structuredClone(chosenTasks))}
+                  >
+                    <Users size={17} />
+                    Giao {chosenTasks.length || "nhiều"} việc
+                  </button>
+                </div>
+              )}
               <div className="filters">
                 <div className="search">
                   <Search size={18} />
@@ -1068,6 +1167,89 @@ export default function Dashboard() {
                 </p>
               )}
               {table(filtered)}
+            </section>
+          )}
+          {view === "trash" && manage && (
+            <section className="panel">
+              <div className="section-head">
+                <div>
+                  <h2>Thùng rác ({(data.trashTasks || []).length})</h2>
+                  <p>
+                    Khôi phục nguyên nội dung, người phụ trách và tiến độ. Việc
+                    trong Thùng rác không được nhắc qua Gmail.
+                  </p>
+                </div>
+                <Trash2 size={24} />
+              </div>
+              <div className="filters">
+                <div className="search">
+                  <Search size={18} />
+                  <input
+                    aria-label="Tìm trong Thùng rác"
+                    placeholder="Tìm tên hoặc mã công việc…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="trash-list">
+                {(data.trashTasks || [])
+                  .filter((t) =>
+                    (t.title + t.id)
+                      .toLowerCase()
+                      .includes(query.toLowerCase()),
+                  )
+                  .map((t) => (
+                    <article className="trash-item" key={t.id}>
+                      <div>
+                        <Channel name={t.channel} />
+                        <h3>{t.title}</h3>
+                        <p>{t.description}</p>
+                        <small>
+                          {t.id} · Chuyển vào Thùng rác lúc{" "}
+                          {new Date(t.deletedAt!).toLocaleString("vi-VN", {
+                            timeZone: "Asia/Ho_Chi_Minh",
+                          })}{" "}
+                          ·{" "}
+                          {data.users.find((u) => u.id === t.deletedBy)?.name ||
+                            "Quản lý"}
+                        </small>
+                        <small>
+                          Khôi phục về:{" "}
+                          {t.archived
+                            ? "Thư viện nội dung"
+                            : "Danh sách công việc"}{" "}
+                          · {labels[t.status]}
+                        </small>
+                      </div>
+                      <button
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          action("restoreTask", {
+                            id: t.id,
+                            version: t.version,
+                          })
+                        }
+                      >
+                        <RotateCcw size={17} />
+                        Khôi phục
+                      </button>
+                    </article>
+                  ))}
+              </div>
+              {!(data.trashTasks || []).some((t) =>
+                (t.title + t.id).toLowerCase().includes(query.toLowerCase()),
+              ) && (
+                <div className="empty">
+                  <Trash2 size={30} />
+                  <h3>Không có công việc trong Thùng rác phù hợp</h3>
+                  <p>
+                    Công việc được giữ ở đây cho đến khi bạn khôi phục. Không tự
+                    động xóa vĩnh viễn.
+                  </p>
+                </div>
+              )}
             </section>
           )}
           {view === "calendar" && (
@@ -1281,6 +1463,18 @@ export default function Dashboard() {
                 </div>
               </section>
             </>
+          )}
+          {view === "seo" && (
+            <SeoStudio
+              posts={data.seoPosts || []}
+              tasks={data.tasks}
+              wpSites={data.wpSites || []}
+              currentUserId={data.user.id}
+              manage={manage}
+              onReload={load}
+              onToast={setToast}
+              onGoSettings={() => navigate("settings")}
+            />
           )}
           {view === "media" && (
             <MediaVault
@@ -1589,6 +1783,13 @@ export default function Dashboard() {
                   </div>
                 )}
               </section>
+              {manage && (
+                <WpSettingsPanel
+                  sites={data.wpSites || []}
+                  onReload={load}
+                  onToast={setToast}
+                />
+              )}
               <section className="panel settings-card">
                 <ShieldCheck size={25} />
                 <h2>Đổi mật khẩu</h2>
@@ -1699,6 +1900,26 @@ export default function Dashboard() {
             <X size={16} />
           </button>
         </div>
+      )}
+      {batchTasks && (
+        <BatchAssignModal
+          tasks={batchTasks}
+          users={data.users}
+          busy={busy}
+          onClose={() => setBatchTasks(null)}
+          onConfirm={async (assignee, dueDate) => {
+            if (
+              await action("bulkAssign", {
+                tasks: batchTasks.map(({ id, version }) => ({ id, version })),
+                assignee,
+                ...(dueDate ? { dueDate } : {}),
+              })
+            ) {
+              setBatchTasks(null);
+              setChosenIds([]);
+            } else setBatchTasks(null);
+          }}
+        />
       )}
       {current && (
         <TaskModal
@@ -2294,6 +2515,31 @@ function TaskModal({
           </div>
         )}
         <div className="modal-actions">
+          {manage && !task.week && (
+            <button
+              type="button"
+              className="danger-btn"
+              disabled={busy}
+              onClick={async () => {
+                if (
+                  !window.confirm(
+                    `Chuyển “${task.title}” vào Thùng rác? Nhân viên sẽ không thấy việc này và không nhận nhắc việc. Bạn có thể khôi phục sau.`,
+                  )
+                )
+                  return;
+                if (
+                  await onAction("trashTask", {
+                    id: task.id,
+                    version: task.version,
+                  })
+                )
+                  onClose();
+              }}
+            >
+              <Trash2 size={16} />
+              Thùng rác
+            </button>
+          )}
           {manage && (!task.week || task.archived) && (
             <button
               className="text-btn"
@@ -2366,6 +2612,110 @@ function TaskModal({
           </button>
         </form>
       </section>
+    </Modal>
+  );
+}
+
+function BatchAssignModal({
+  tasks,
+  users,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  tasks: Task[];
+  users: SafeUser[];
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (assignee: string, dueDate?: string) => Promise<void>;
+}) {
+  const [assignee, setAssignee] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const recipient = users.find((u) => u.id === assignee);
+  const changed = tasks.filter((t) => t.assignee !== assignee).length;
+  return (
+    <Modal title={`Giao ${tasks.length} công việc`} onClose={onClose}>
+      <form
+        className="modal-body"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (recipient?.active)
+            await onConfirm(assignee, dueDate || undefined);
+        }}
+      >
+        <div className="form-grid">
+          <label>
+            Giao cho nhân viên
+            <select
+              required
+              value={assignee}
+              onChange={(e) => setAssignee(e.target.value)}
+            >
+              <option value="">Chọn người phụ trách</option>
+              {users
+                .filter((u) => u.active)
+                .map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} · {roles[u.role]}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label>
+            Hạn xử lý chung (không bắt buộc)
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+            />
+            <small>
+              Để trống để giữ hạn riêng của từng việc. Tuần social được giữ
+              nguyên.
+            </small>
+          </label>
+        </div>
+        <div className="batch-review">
+          <h3>Kiểm tra danh sách trước khi giao</h3>
+          <ol>
+            {tasks.map((t) => (
+              <li key={t.id}>
+                <strong>{t.title}</strong>
+                <small>
+                  {t.id} ·{" "}
+                  {users.find((u) => u.id === t.assignee)?.name ||
+                    "Chưa phân công"}{" "}
+                  → {recipient?.name || "Chưa chọn người nhận"} · Hạn:{" "}
+                  {fmt(dueDate || t.dueDate)}
+                  {t.week ? ` · Tuần social ${fmt(t.week)}` : ""}
+                </small>
+              </li>
+            ))}
+          </ol>
+        </div>
+        {recipient && (
+          <div className="receipt-panel">
+            <p>
+              <strong>{recipient.name}</strong> sẽ phụ trách {tasks.length}{" "}
+              việc. {changed} việc thay đổi người phụ trách sẽ trở về Chưa nhận
+              và được tạo thông báo Gmail theo quyền xem công việc. Các việc giữ
+              nguyên người phụ trách không gửi lại email giao việc.
+            </p>
+          </div>
+        )}
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Hủy
+          </button>
+          <button className="primary" disabled={busy || !recipient?.active}>
+            {busy ? "Đang giao việc…" : `Xác nhận giao ${tasks.length} việc`}
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }

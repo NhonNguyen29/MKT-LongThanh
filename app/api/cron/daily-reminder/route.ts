@@ -3,6 +3,7 @@ import { transact } from "@/lib/store";
 import { queueReminders } from "@/lib/email-events";
 import { deliverEmails } from "@/lib/email-delivery";
 import { isGmailConfigured } from "@/lib/mailer";
+import { ensureRecurring } from "@/lib/seed";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -14,6 +15,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, skipped: "Gmail is not configured" });
   try {
     const ids = await transact((s) => {
+      // Carry overdue website articles to today before listing reminders.
+      ensureRecurring(s);
       queueReminders(s, "daily");
       return (s.emailLog || [])
         .filter((e) => e.status === "pending")

@@ -12,7 +12,9 @@ export const canSee = (
   u: User,
   t: Task,
   currentWeek = weekStart(vietnamDate()),
-) => canManage(u) || (t.assignee === u.id && isTaskInWeek(t, currentWeek));
+) =>
+  !t.deletedAt &&
+  (canManage(u) || (t.assignee === u.id && isTaskInWeek(t, currentWeek)));
 export class AppError extends Error {
   constructor(
     message: string,
@@ -24,6 +26,26 @@ export class AppError extends Error {
 export function requireManage(u: User) {
   if (!canManage(u))
     throw new AppError("Bạn không có quyền quản lý công việc này.", 403);
+}
+export function isSameOrigin(req: {
+  headers: { get(name: string): string | null };
+  nextUrl: { origin: string; protocol: string };
+}) {
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  if (origin === req.nextUrl.origin) return true;
+  const host = req.headers.get("host");
+  const proto =
+    req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+    req.nextUrl.protocol.replace(/:$/, "");
+  return Boolean(host && origin === `${proto}://${host}`);
+}
+export function assertSameOrigin(req: {
+  headers: { get(name: string): string | null };
+  nextUrl: { origin: string; protocol: string };
+}) {
+  if (!isSameOrigin(req))
+    throw new AppError("Nguồn yêu cầu không hợp lệ.", 403);
 }
 export function validateProofUrl(raw: string) {
   const trimmed = raw.trim();

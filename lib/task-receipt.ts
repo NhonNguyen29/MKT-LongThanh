@@ -16,6 +16,7 @@ export function matchesWorkFilter(
   filter: WorkFilter,
   today: string,
 ) {
+  if (task.deletedAt) return false;
   if (filter === "all") return true;
   if (task.archived || task.status === "done" || task.status === "paused")
     return false;

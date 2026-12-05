@@ -4,7 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { transact } from "@/lib/store";
 import { currentUser } from "@/lib/service";
-import { AppError, canManage, canSee } from "@/lib/permissions";
+import { AppError, assertSameOrigin, canManage, canSee } from "@/lib/permissions";
 import { database, databaseUrl } from "@/lib/database";
 
 export const runtime = "nodejs";
@@ -72,8 +72,7 @@ export async function GET(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (req.headers.get("origin") !== req.nextUrl.origin)
-      throw new AppError("Nguồn yêu cầu không hợp lệ.", 403);
+    assertSameOrigin(req);
     const id = String(req.nextUrl.searchParams.get("id") || "").trim();
     if (!/^[a-zA-Z0-9_-]{8,64}$/.test(id))
       throw new AppError("Không tìm thấy tệp.", 404);

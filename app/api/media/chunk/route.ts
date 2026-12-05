@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { transact } from "@/lib/store";
 import { currentUser } from "@/lib/service";
-import { AppError, canManage, canSee } from "@/lib/permissions";
+import { AppError, assertSameOrigin, canManage, canSee } from "@/lib/permissions";
 import { database, databaseUrl } from "@/lib/database";
 import type { MediaItem, MediaKind } from "@/lib/types";
 
@@ -27,8 +27,7 @@ function sanitizeName(raw: string, fallback: string) {
 
 export async function POST(req: NextRequest) {
   try {
-    if (req.headers.get("origin") !== req.nextUrl.origin)
-      throw new AppError("Nguồn yêu cầu không hợp lệ.", 403);
+    assertSameOrigin(req);
 
     const form = await req.formData();
     const mediaId = String(form.get("mediaId") || "").trim();
